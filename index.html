@@ -137,13 +137,13 @@ document.getElementById("btn").addEventListener("click", async () => {
   try {
     const status = document.getElementById("status");
     status.textContent = "Searching...";
-    const device = await navigator.bluetooth.requestDevice({
-      filters: [{ name: "HMSoft" }],
-      optionalServices: [0xffe0]
+        const device = await navigator.bluetooth.requestDevice({
+      acceptAllDevices: true,
+      optionalServices: ["0000ffe0-0000-1000-8000-00805f9b34fb"]
     });
     const server = await device.gatt.connect();
-    const service = await server.getPrimaryService(0xffe0);
-    const ch = await service.getCharacteristic(0xffe1);
+    const service = await server.getPrimaryService("0000ffe0-0000-1000-8000-00805f9b34fb");
+    const ch = await service.getCharacteristic("0000ffe1-0000-1000-8000-00805f9b34fb");
     await ch.startNotifications();
     ch.addEventListener("characteristicvaluechanged", e => {
       buffer += new TextDecoder().decode(e.target.value);
