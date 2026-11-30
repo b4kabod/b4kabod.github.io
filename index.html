@@ -47,5 +47,5 @@ document.getElementById('go').onclick=async()=>{
  ch.addEventListener('characteristicvaluechanged',e=>{buf+=new TextDecoder().decode(e.target.value);
   let i;while((i=buf.indexOf("\n"))>=0){const l=buf.slice(0,i);buf=buf.slice(i+1);if(l.trim())handle(l);}});
  await ch.startNotifications();document.getElementById('st').textContent="Connected, waiting...";
- }catch(e){alert(e);}};
+ }catch(e){alert("Error: "+(e&&e.name)+" | "+(e&&e.message)+" | "+JSON.stringify(e));}};
 </script></body></html>
