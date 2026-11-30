@@ -1,1 +1,165 @@
-ffffff
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Secure Sensor</title>
+<style>
+  body { font-family: sans-serif; padding: 16px; background:#111; color:#eee; }
+  input, button { width:100%; padding:12px; margin:6px 0; font-size:16px; box-sizing:border-box; }
+  .big { font-size:28px; margin:10px 0; }
+  #log { font-size:12px; white-space:pre-wrap; word-break:break-all; color:#aaa; }
+  .ok { color:#4caf50; } .bad { color:#f44336; }
+</style>
+</head>
+<body>
+<h2>Secure Sensor</h2>
+<input id="key" placeholder="Key (64 hex characters)" autocomplete="off">
+<button id="btn">Connect</button>
+<div id="status">Not connected</div>
+<div class="big" id="temp">-- °C</div>
+<div class="big" id="hum">-- %</div>
+<div id="log"></div>
+
+<script>
+// ===== ChaCha20 (RFC 8439) =====
+function rotl(v, c) { return ((v << c) | (v >>> (32 - c))) >>> 0; }
+function qr(s, a, b, c, d) {
+  s[a] = (s[a] + s[b]) >>> 0; s[d] = rotl(s[d] ^ s[a], 16);
+  s[c] = (s[c] + s[d]) >>> 0; s[b] = rotl(s[b] ^ s[c], 12);
+  s[a] = (s[a] + s[b]) >>> 0; s[d] = rotl(s[d] ^ s[a], 8);
+  s[c] = (s[c] + s[d]) >>> 0; s[b] = rotl(s[b] ^ s[c], 7);
+}
+function u32le(b, i) { return (b[i] | (b[i+1] << 8) | (b[i+2] << 16) | (b[i+3] << 24)) >>> 0; }
+function chachaBlock(key, counter, nonce) {
+  const st = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574];
+  for (let i = 0; i < 8; i++) st.push(u32le(key, i * 4));
+  st.push(counter >>> 0);
+  for (let i = 0; i < 3; i++) st.push(u32le(nonce, i * 4));
+  const w = st.slice();
+  for (let i = 0; i < 10; i++) {
+    qr(w,0,4,8,12); qr(w,1,5,9,13); qr(w,2,6,10,14); qr(w,3,7,11,15);
+    qr(w,0,5,10,15); qr(w,1,6,11,12); qr(w,2,7,8,13); qr(w,3,4,9,14);
+  }
+  const out = new Uint8Array(64);
+  for (let i = 0; i < 16; i++) {
+    const v = (w[i] + st[i]) >>> 0;
+    out[i*4] = v & 255; out[i*4+1] = (v >>> 8) & 255;
+    out[i*4+2] = (v >>> 16) & 255; out[i*4+3] = (v >>> 24) & 255;
+  }
+  return out;
+}
+
+// ===== Poly1305 (BigInt) =====
+function leToBig(b) { let n = 0n; for (let i = b.length - 1; i >= 0; i--) n = (n << 8n) | BigInt(b[i]); return n; }
+function poly1305(otk, msg) {
+  const P = (1n << 130n) - 5n;
+  const r = leToBig(otk.slice(0, 16)) & 0x0ffffffc0ffffffc0ffffffc0fffffffn;
+  const s = leToBig(otk.slice(16, 32));
+  let acc = 0n;
+  for (let i = 0; i < msg.length; i += 16) {
+    const chunk = msg.slice(i, i + 16);
+    const n = leToBig(chunk) + (1n << BigInt(8 * chunk.length));
+    acc = ((acc + n) * r) % P;
+  }
+  acc = (acc + s) & ((1n << 128n) - 1n);
+  const tag = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) { tag[i] = Number(acc & 255n); acc >>= 8n; }
+  return tag;
+}
+
+// ===== AEAD decrypt: check tag FIRST, then decrypt =====
+function aeadDecrypt(key, nonce, ct, tag) {
+  const otk = chachaBlock(key, 0, nonce).slice(0, 32);
+  const padLen = (16 - (ct.length % 16)) % 16;
+  const macData = new Uint8Array(ct.length + padLen + 16);
+  macData.set(ct, 0);
+  macData[ct.length + padLen + 8] = ct.length; // aad length = 0, ct length (LE)
+  const expected = poly1305(otk, macData);
+  let diff = 0;                                 // constant-time compare
+  for (let i = 0; i < 16; i++) diff |= expected[i] ^ tag[i];
+  if (diff !== 0) return null;
+  const ks = chachaBlock(key, 1, nonce);
+  const pt = new Uint8Array(ct.length);
+  for (let i = 0; i < ct.length; i++) pt[i] = ct[i] ^ ks[i];
+  return pt;
+}
+
+// ===== Helpers =====
+function hexToBytes(h) {
+  const out = new Uint8Array(h.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(h.substr(i * 2, 2), 16);
+  return out;
+}
+function log(msg, cls) {
+  const d = document.createElement("div");
+  if (cls) d.className = cls;
+  d.textContent = msg;
+  const box = document.getElementById("log");
+  box.prepend(d);
+  while (box.children.length > 30) box.lastChild.remove();
+}
+
+let KEY = null;
+let buffer = "";
+let lastCounter = 0n;   // BigInt: 8 bytes (message counter + boot count)
+
+function handleLine(line) {
+  line = line.trim();
+  if (!/^[0-9a-fA-F]{72}$/.test(line)) { log("Incomplete message, ignored"); return; }
+  const data = hexToBytes(line);
+  const nonce = data.slice(0, 12);
+  const ct = data.slice(12, 20);
+  const tag = data.slice(20, 36);
+
+  const pt = aeadDecrypt(KEY, nonce, ct, tag);
+  if (pt === null) { log("REJECTED: wrong tag", "bad"); return; }
+
+  const dv = new DataView(nonce.buffer);
+  const counter = dv.getBigUint64(0, true);
+  const msgNo = dv.getUint32(0, true);
+  const bootNo = dv.getUint32(4, true);
+  if (counter <= lastCounter) { log("REJECTED: replay (boot " + bootNo + ", #" + msgNo + ")", "bad"); return; }
+  lastCounter = counter;
+
+  const pv = new DataView(pt.buffer);
+  const t = pv.getFloat32(0, true);
+  const h = pv.getFloat32(4, true);
+  document.getElementById("temp").textContent = t.toFixed(1) + " °C";
+  document.getElementById("hum").textContent = h.toFixed(1) + " %";
+  log("OK boot " + bootNo + ", #" + msgNo + " | " + line, "ok");
+}
+
+document.getElementById("btn").addEventListener("click", async () => {
+  const k = document.getElementById("key").value.trim().replace(/\s/g, "");
+  if (!/^[0-9a-fA-F]{64}$/.test(k)) { alert("Key must be 64 hex characters"); return; }
+  KEY = hexToBytes(k);
+  try {
+    const status = document.getElementById("status");
+    status.textContent = "Searching...";
+    const device = await navigator.bluetooth.requestDevice({
+      filters: [{ name: "HMSoft" }],
+      optionalServices: [0xffe0]
+    });
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(0xffe0);
+    const ch = await service.getCharacteristic(0xffe1);
+    await ch.startNotifications();
+    ch.addEventListener("characteristicvaluechanged", e => {
+      buffer += new TextDecoder().decode(e.target.value);
+      let i;
+      while ((i = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, i);
+        buffer = buffer.slice(i + 1);
+        if (line.trim()) handleLine(line);
+      }
+    });
+    device.addEventListener("gattserverdisconnected", () => { status.textContent = "Disconnected"; });
+    status.textContent = "Connected to " + device.name;
+  } catch (err) {
+    document.getElementById("status").textContent = "Error: " + err.message;
+  }
+});
+</script>
+</body>
+</html>
