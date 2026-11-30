@@ -41,7 +41,7 @@ function handle(line){line=line.trim();if(line.length!==72){log("Incomplete, ign
 document.getElementById('go').onclick=async()=>{
  const k=document.getElementById('key').value.replace(/[^0-9a-fA-F]/g,'');
  if(k.length!==64){alert("Key must be 64 hex characters");return;}KEY=hex(k);
- try{const dev=await navigator.bluetooth.requestDevice({filters:[{name:"HMSoft"}],optionalServices:[0xFFE0]});
+ try{const dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[0xFFE0]});
  const srv=await (await dev.gatt.connect()).getPrimaryService(0xFFE0);
  const ch=await srv.getCharacteristic(0xFFE1);
  ch.addEventListener('characteristicvaluechanged',e=>{buf+=new TextDecoder().decode(e.target.value);
