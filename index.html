@@ -39,13 +39,26 @@ function handle(line){line=line.trim();if(line.length!==72){log("Incomplete, ign
  document.getElementById('h').textContent=v.getFloat32(4,true).toFixed(1)+" %";
  document.getElementById('st').textContent="Message #"+ctr+" OK";}
 document.getElementById('go').onclick=async()=>{
+ const st=document.getElementById('st'),say=s=>{st.textContent=s;log(s);};
  const k=document.getElementById('key').value.replace(/[^0-9a-fA-F]/g,'');
  if(k.length!==64){alert("Key must be 64 hex characters");return;}KEY=hex(k);
- try{const dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[0xFFE0]});
- const srv=await (await dev.gatt.connect()).getPrimaryService(0xFFE0);
- const ch=await srv.getCharacteristic(0xFFE1);
- ch.addEventListener('characteristicvaluechanged',e=>{buf+=new TextDecoder().decode(e.target.value);
-  let i;while((i=buf.indexOf("\n"))>=0){const l=buf.slice(0,i);buf=buf.slice(i+1);if(l.trim())handle(l);}});
- await ch.startNotifications();document.getElementById('st').textContent="Connected, waiting...";
- }catch(e){alert("Error: "+(e&&e.name)+" | "+(e&&e.message)+" | "+JSON.stringify(e));}};
-</script></body></html>
+ const SVC="0000ffe0-0000-1000-8000-00805f9b34fb",CHR="0000ffe1-0000-1000-8000-00805f9b34fb";
+ let step="0 start";
+ try{
+  step="1 bluetooth available?";say(step);
+  if(!navigator.bluetooth){alert("No Web Bluetooth here, open in Bluefy");return;}
+  step="2 choose device";say(step);
+  const dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[SVC]});
+  step="3 connecting to "+dev.name;say(step);
+  const gatt=await dev.gatt.connect();
+  step="4 getting service";say(step);
+  const srv=await gatt.getPrimaryService(SVC);
+  step="5 getting characteristic";say(step);
+  const ch=await srv.getCharacteristic(CHR);
+  ch.addEventListener('characteristicvaluechanged',e=>{buf+=new TextDecoder().decode(e.target.value);
+   let i;while((i=buf.indexOf("\n"))>=0){const l=buf.slice(0,i);buf=buf.slice(i+1);if(l.trim())handle(l);}});
+  step="6 start notifications";say(step);
+  await ch.startNotifications();
+  say("Connected, waiting...");
+ }catch(e){alert("Stopped at step "+step+"\n"+String(e));}
+};
